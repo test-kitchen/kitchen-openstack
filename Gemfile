@@ -6,7 +6,6 @@ source "https://rubygems.org"
 gemspec development_group: :test
 group :test do
   gem "rake"
-  gem "kitchen-inspec"
   gem "rspec", "~> 3.2"
 end
 
