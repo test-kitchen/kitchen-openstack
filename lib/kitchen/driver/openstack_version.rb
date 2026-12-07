@@ -29,6 +29,6 @@ module Kitchen
     # plain string literal on a single line.
     #
     # @return [String]
-    OPENSTACK_VERSION = "9.0.0"
+    OPENSTACK_VERSION = "9.0.1"
   end
 end

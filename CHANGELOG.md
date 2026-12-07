@@ -9,6 +9,13 @@
 * Docs: document every driver option and split contributor docs ([#246](https://github.com/test-kitchen/kitchen-openstack/pull/246)) ([ee556dae](https://github.com/test-kitchen/kitchen-openstack/commit/ee556dae))
 * Standardize renovate config and remove dependabot ([#247](https://github.com/test-kitchen/kitchen-openstack/pull/247)) ([39ccc29e](https://github.com/test-kitchen/kitchen-openstack/commit/39ccc29e))
 
+## [9.0.1](https://github.com/test-kitchen/kitchen-openstack/compare/v9.0.0...v9.0.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* allow Test Kitchen 5 ([d67242a](https://github.com/test-kitchen/kitchen-openstack/commit/d67242a549106afa591a105988e1d50d7460e51e))
+
 ## [9.0.0](https://github.com/test-kitchen/kitchen-openstack/compare/v8.1.0...v9.0.0) (2026-11-10)
 
 
