@@ -25,7 +25,7 @@ module Kitchen
           @compute = compute
           @glance = glance
           @source = source
-          ImageSource.check_project!(compute, source[:project_id])
+          @server = SourceServer.new(compute, source)
           ImageSource.check_project!(glance, source[:project_id])
           properties = glance.image_properties
           @supports_hidden = properties.key?("os_hidden")
@@ -43,25 +43,11 @@ module Kitchen
             raise ActionFailed, "Glance must identify the original boot image as Linux"
           end
 
-          response = @compute.get_server_details(@source[:server_id])
-          server = response.body["server"]
-          unless response.status == 200 && server.is_a?(Hash) && server["id"] == @source[:server_id] &&
-              server["tenant_id"] == @source[:project_id] && server["metadata"].is_a?(Hash) &&
-              server["metadata"][ImageSource::OWNER_KEY] == @source[:token]
-            raise ActionFailed, "Nova source ownership mismatch"
-          end
-          unless server["image"].is_a?(Hash) && server["image"]["id"] == @source[:boot_id] &&
-              server["os-extended-volumes:volumes_attached"] == []
-            raise ActionFailed, "Cannot confirm image boot and absence of attached volumes"
-          end
-          unless server["status"] == "SHUTOFF" && server["OS-EXT-STS:power_state"] == 4 &&
-              server.fetch("OS-EXT-STS:task_state", :unknown).nil?
-            raise ActionFailed, "Wait for a stopped and idle Nova source before publishing"
-          end
+          @server.check_stopped!
         end
 
         # A second page is ambiguous. Never follow a URL supplied by Glance.
-        # @return [String, nil] sole candidate UUID, or nil if none is visible
+        # @return [Hash, nil] sole listed image, or nil if none is visible
         # @raise [ActionFailed] for ambiguous responses
         def candidate
           filters = { name: @source[:name], owner: @source[:project_id], visibility: "all", limit: 2 }
@@ -79,12 +65,12 @@ module Kitchen
           return if images.empty?
 
           image = images.first
-          unless image.is_a?(Hash) && ImageSource::UUID.match?(image["id"]) &&
+          unless image.is_a?(Hash) && ImageSource.uuid?(image["id"]) &&
               image["name"] == @source[:name] && image["owner"] == @source[:project_id]
             raise ActionFailed, "Unexpected Glance destination"
           end
 
-          image["id"]
+          image
         end
 
         # @param id [String] exact UUID
@@ -110,7 +96,7 @@ module Kitchen
           elsif !location && response.body.is_a?(Hash)
             id = response.body["image_id"]
           end
-          return id if ImageSource::UUID.match?(id)
+          return id if ImageSource.uuid?(id)
 
           raise ActionFailed, "Nova returned no unambiguous image UUID. Retry publish to reconcile"
         rescue URI::InvalidURIError

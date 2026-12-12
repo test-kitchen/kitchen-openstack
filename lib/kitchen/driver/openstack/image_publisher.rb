@@ -10,11 +10,13 @@ module Kitchen
         # @param receipt [Kitchen::StateFile] separate from transient guest state
         # @param source [Hash] launch identity
         # @param timeout [Integer] polling timeout in seconds
-        def initialize(api, receipt, source, timeout)
+        # @param clock [Proc] monotonic time in seconds
+        def initialize(api, receipt, source, timeout, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
           @api = api
           @receipt = receipt
           @source = source
           @timeout = timeout
+          @clock = clock
         end
 
         # @param state [Hash] Core verification state
@@ -24,8 +26,8 @@ module Kitchen
           identity = @source.merge(session: state[:instance_session_id], verification: state[:last_action_id])
           if File.exist?(@receipt.path)
             @record = @receipt.read
-            unless @record.slice(*identity.keys) == identity && ImageSource::UUID.match?(@record[:request_id]) &&
-                (!@record.key?(:image_id) || ImageSource::UUID.match?(@record[:image_id]))
+            unless @record.slice(*identity.keys) == identity && ImageSource.uuid?(@record[:request_id]) &&
+                (!@record.key?(:image_id) || ImageSource.uuid?(@record[:image_id]))
               raise ActionFailed, "Publication receipt does not match this verified source"
             end
           else
@@ -42,7 +44,7 @@ module Kitchen
 
         private
 
-        # @param id [String] Nova response or verified recovered UUID
+        # @param id [String] Nova response or first unique recovery candidate
         # @return [void]
         def remember(id)
           @record[:image_id] = id
@@ -52,15 +54,15 @@ module Kitchen
         # @return [String] the published image ID
         # @raise [ActionFailed] on timeout or an unsafe result
         def wait_for_image
-          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @timeout
+          deadline = @clock.call + @timeout
           loop do
-            id = @record[:image_id] || @api.candidate
+            id = @record[:image_id] || recover_id
             if id && ready?(id)
               @api.check_source!
               return id
             end
 
-            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            remaining = deadline - @clock.call
             if remaining <= 0
               raise ActionFailed, "Glance image unconfirmed. Retry kitchen publish with the same source and receipt"
             end
@@ -69,24 +71,33 @@ module Kitchen
           end
         end
 
+        # Persist before GET, including when the detail view still returns 404.
+        # @return [String, nil] first unique UUID after a lost Nova response
+        def recover_id
+          listed = @api.candidate
+          return unless listed
+
+          id = listed.fetch("id")
+          remember(id)
+          validate!(listed, id)
+          id
+        end
+
         # @param id [String] exact candidate UUID
         # @return [Boolean] whether the detail and list views agree
         def ready?(id)
           image = @api.image(id)
-          return false unless image
-
-          validate!(image, id)
-          remember(id) unless @record[:image_id]
-          return false unless image["status"] == "active"
-
-          unless image["size"].is_a?(Integer) && image["size"] > 0
-            raise ActionFailed, "Glance returned an active image without a disk payload"
+          unless image.nil?
+            validate!(image, id)
+            return false unless image["status"] == "active"
           end
 
           candidate = @api.candidate
-          raise ActionFailed, "Conflicting Glance image UUID" if candidate && candidate != id
+          return false unless candidate
+          raise ActionFailed, "Conflicting Glance image UUID" if candidate["id"] != id
 
-          candidate == id
+          validate!(candidate, id)
+          !image.nil? && candidate["status"] == "active"
         end
 
         # @param image [Hash] full Glance v2 image
@@ -103,6 +114,9 @@ module Kitchen
           end
           unless %w{queued saving active}.include?(image["status"])
             raise ActionFailed, "Glance image failed or has an unsupported status"
+          end
+          if image["status"] == "active" && !(image["size"].is_a?(Integer) && image["size"] > 0)
+            raise ActionFailed, "Glance returned an active image without a disk payload"
           end
         end
       end

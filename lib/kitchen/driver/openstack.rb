@@ -155,7 +155,10 @@ module Kitchen
         source = ImageSource.new(config, instance).destination if config[:publish_image]
         server = create_server(source)
         state[:server_id] = server.id
-        state[:openstack_source] = source.merge(server_id: server.id) if source
+        if source
+          state[:openstack_source] = source.merge(server_id: server.id, launch_pending: true)
+          raise ActionFailed, "Nova did not return a server UUID" unless ImageSource.uuid?(server.id)
+        end
 
         # this is due to the glance_caching issues. Annoying yes, but necessary.
         debug "Waiting for a max time of:#{config[:glance_cache_wait_timeout]} seconds for OpenStack server to be in ACTIVE state"
@@ -186,20 +189,17 @@ module Kitchen
       #   `:hostname`
       # @return [void]
       def destroy(state)
-        return if state[:server_id].nil?
+        return if state[:server_id].nil? && !state.key?(:openstack_source)
 
         disable_ssl_validation if config[:disable_ssl_validation]
-        source = ImageSource.new(config, instance).owned(state) if state.key?(:openstack_source)
-        nova = compute
-        ImageSource.check_project!(nova, source[:project_id]) if source
-        server = nova.servers.get(state[:server_id])
+        if config[:publish_image] || state.key?(:openstack_source)
+          source = ImageSource.new(config, instance).owned(state)
+          server = SourceServer.new(compute, source).for_cleanup
+        else
+          server = compute.servers.get(state[:server_id])
+        end
 
         unless server.nil?
-          if source && (server.id != source[:server_id] || server.tenant_id != source[:project_id] ||
-              server.metadata.to_hash[ImageSource::OWNER_KEY] != source[:token])
-            raise ActionFailed, "Refusing to destroy a server without matching Kitchen ownership"
-          end
-
           if config[:floating_ip_pool] && config[:allocate_floating_ip]
             info "Retrieve the floating IP"
             pub, priv = get_public_private_ips(server)
@@ -272,6 +272,11 @@ module Kitchen
       # @return [void]
       # @raise [StandardError] whatever the failing step raised, after cleanup
       def finish_create(server, state)
+        if (source = state[:openstack_source])
+          source[:launched_at] = SourceServer.new(compute, source).launch_time
+          source.delete(:launch_pending)
+        end
+
         if config[:floating_ip]
           attach_ip(server, config[:floating_ip])
         elsif config[:floating_ip_pool]

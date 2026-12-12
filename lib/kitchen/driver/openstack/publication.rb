@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "image_source"
+require_relative "source_server"
 require_relative "snapshot_api"
 require_relative "image_publisher"
 

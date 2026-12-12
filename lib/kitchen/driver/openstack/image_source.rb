@@ -14,6 +14,12 @@ module Kitchen
         # Reserved metadata shared between Kitchen state and the Nova server.
         OWNER_KEY = "kitchen_image_source"
 
+        # @param value [Object] untrusted state, configuration or service field
+        # @return [Boolean] whether the value is a canonical UUID string
+        def self.uuid?(value)
+          value.is_a?(String) && UUID.match?(value)
+        end
+
         # @param config [Kitchen::LazyHash] resolved driver options
         # @param instance [Kitchen::Instance] source instance
         def initialize(config, instance)
@@ -52,14 +58,14 @@ module Kitchen
         def verified(state)
           unless state[:last_action] == "verify" && state[:last_attempted_action] == "verify" &&
               state[:last_error].nil? && !state[:verification_in_progress] && !state[:publication_cleanup_pending] &&
-              UUID.match?(state[:instance_session_id]) && UUID.match?(state[:last_action_id]) &&
+              ImageSource.uuid?(state[:instance_session_id]) && ImageSource.uuid?(state[:last_action_id]) &&
               @config[:publish_image][:prepared] == true
             raise ActionFailed, "Verify the source and explicitly confirm guest preparation before publishing"
           end
 
           source = owned(state)
           expected = destination
-          unless source.slice(*expected.keys) == expected && UUID.match?(source[:boot_id])
+          unless source.slice(*expected.keys) == expected && ImageSource.uuid?(source[:boot_id])
             raise ActionFailed, "Publication destination or boot image changed"
           end
 
@@ -73,7 +79,7 @@ module Kitchen
         def owned(state)
           source = state[:openstack_source]
           unless source.is_a?(Hash) && source[:cloud] == cloud && source[:instance] == @instance.name &&
-              UUID.match?(source[:token]) && UUID.match?(source[:server_id]) && source[:server_id] == state[:server_id]
+              ImageSource.uuid?(source[:token]) && ImageSource.uuid?(source[:server_id]) && source[:server_id] == state[:server_id]
             raise ActionFailed, "Cannot confirm Kitchen ownership of this OpenStack source"
           end
 

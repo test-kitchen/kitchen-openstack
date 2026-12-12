@@ -39,6 +39,15 @@ RSpec.describe Kitchen::Driver::Openstack::ImageSource do
     expect { policy.verified(state) }.to raise_error(Kitchen::ActionFailed)
   end
 
+  it "rejects non-string identifiers without coercion" do
+    %i{server_id token boot_id}.each do |key|
+      changed = source.merge(key => 123)
+      expect { policy.verified(state.merge(openstack_source: changed)) }.to raise_error(Kitchen::ActionFailed)
+    end
+    expect { policy.verified(state.merge(last_action_id: 123)) }.to raise_error(Kitchen::ActionFailed)
+    expect(described_class.uuid?(SecureRandom.uuid.to_sym)).to be(false)
+  end
+
   it "rejects ambiguous configuration and sharing options" do
     [{ name: " " }, { project_id: nil }, { timeout: 0 }, { visibility: "public" }, { members: ["other"] }].each do |change|
       config[:publish_image] = options.merge(change)

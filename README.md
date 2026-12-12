@@ -437,7 +437,7 @@ Commonly mistaken for driver options:
 ## Publishing a private Linux image
 
 This experimental feature requires Test Kitchen's locked publish hook
-([Core #2219](https://github.com/test-kitchen/test-kitchen/pull/2219)).
+([Core #2222](https://github.com/test-kitchen/test-kitchen/pull/2222)).
 It uses Nova and Glance directly. Existing instances created without
 `publish_image` lack the launch record and cannot be adopted.
 
@@ -463,7 +463,10 @@ driver:
 
 1. Run `kitchen verify web-ubuntu-2404` using your instance name and real
    verifier. Confirm the source UUID in Kitchen state. The driver reserves
-   the Nova metadata key `kitchen_image_source` to check ownership.
+   the Nova metadata key `kitchen_image_source` to check ownership. It also
+   records Nova's `OS-SRV-USG:launched_at` timestamp before verification.
+   A changed or missing launch timestamp blocks publication and automated
+   removal of that recorded launch, even if Nova still reports the same UUID.
 2. Prepare the guest for cloning. Remove build credentials, SSH authorised
    keys, sensitive logs, provisioner and cloud-init state. Arrange for fresh
    host keys and machine identity on first boot. Flush writes and shut the
@@ -490,17 +493,31 @@ Keep the same working directory, Kitchen state and
 It records the request before Nova receives it and the image UUID as soon as
 known. A UUID in that file alone does not establish readiness.
 
-Retry `kitchen publish` with the same verification and destination. The driver
-checks the recorded UUID or reconciles a lost response using the unique name,
-project, source UUID and `kitchen_request` marker. It never automatically
-resubmits a recorded request. Independent workspaces have separate locks and
-receipts. Avoid concurrent writers to the source or destination.
+After a timeout or lost response, retry `kitchen publish` directly with the
+same destination. Do not rerun `kitchen verify` first. A failed verification
+blocks publication. A subsequent pass creates a new verification ID and
+cannot reuse the earlier receipt. If you have already rerun verification,
+inspect the original request and any resulting image before starting a
+fresh build with a new source and destination.
+
+The driver records the first unique Glance UUID it finds after a lost Nova
+response, even if image details are temporarily unavailable. It refuses a
+replacement UUID. Both the listing and the details must confirm an active
+private snapshot with the matching project, source UUID and `kitchen_request`
+marker. It never automatically resubmits a recorded request. Independent
+workspaces have separate locks and receipts. Avoid concurrent writers to the
+source or destination.
 
 If no image appears, a duplicate exists, or Glance reports an unsafe image,
 inspect the project and receipt before starting another build. Retire unwanted
 images manually by verified UUID. The driver never deletes images, changes
 visibility or grants access. If a build published successfully but cleanup
 failed, retry `kitchen destroy` for the source.
+
+Cleanup requires the original launch record and an authoritative Nova
+response. If the record is missing or Nova returns incomplete data, keep
+the state file and check ownership before intervening. A confirmed Nova
+404 clears stale state without issuing a delete.
 
 ## Common setups
 

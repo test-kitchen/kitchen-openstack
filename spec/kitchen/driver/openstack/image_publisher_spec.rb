@@ -7,7 +7,7 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
   let(:receipt) { double("atomic receipt", path: File.join(@root, "receipt.yml")) }
   let(:source) { { name: "release", server_id: SecureRandom.uuid, project_id: "project" } }
   let(:state) { { instance_session_id: SecureRandom.uuid, last_action_id: SecureRandom.uuid } }
-  let(:publisher) { described_class.new(api, receipt, source, 10) }
+  let(:publisher) { described_class.new(api, receipt, source, 10, clock: -> { @now }) }
   let(:id) { SecureRandom.uuid }
   let(:image) do
     { "id" => id, "name" => source[:name], "owner" => source[:project_id],
@@ -27,7 +27,7 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
       File.write(receipt.path, JSON.generate(record))
     end
     allow(receipt).to receive(:read) { JSON.parse(File.read(receipt.path), symbolize_names: true) }
-    allow(api).to receive(:candidate).and_return(nil, id)
+    allow(api).to receive(:candidate).and_return(nil, image)
     allow(api).to receive(:check_source!)
     allow(api).to receive(:create) do |request_id|
       expect(receipt.read).to include(source.merge(request_id: request_id))
@@ -35,7 +35,8 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
       id
     end
     allow(api).to receive(:image).with(id).and_return(image)
-    allow(publisher).to receive(:sleep)
+    @now = 0
+    allow(publisher).to receive(:sleep) { |duration| @now += duration }
   end
 
   it "waits through propagation, queueing and saving, then confirms source and unique destination again" do
@@ -51,7 +52,7 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
   end
 
   it "never posts on destination collision or preflight failure" do
-    allow(api).to receive(:candidate).and_return(id, nil)
+    allow(api).to receive(:candidate).and_return(image, nil)
     expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /already exists/)
     allow(api).to receive(:check_source!).and_raise(Kitchen::ActionFailed, "unsafe")
     expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /unsafe/)
@@ -65,12 +66,12 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
   end
 
   it "keeps the UUID on timeout and refuses a later name match with another UUID" do
-    allow(Process).to receive(:clock_gettime).and_call_original
-    allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(0, 11)
-    allow(api).to receive(:image).with(id).and_return(nil, image)
-    allow(api).to receive(:candidate).and_return(nil, SecureRandom.uuid)
+    allow(api).to receive(:image).with(id).and_return(nil)
+    allow(api).to receive(:candidate).and_return(nil)
     expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /unconfirmed/)
     expect(receipt.read[:image_id]).to eq(id)
+    allow(api).to receive(:image).with(id).and_return(image)
+    allow(api).to receive(:candidate).and_return(image.merge("id" => SecureRandom.uuid))
     expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /Conflicting/)
     expect(api).to have_received(:create).once
   end
@@ -79,8 +80,6 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
     allow(api).to receive(:create).and_raise(Excon::Error::Timeout)
     allow(api).to receive(:candidate).and_return(nil)
     expect { publisher.publish(state) }.to raise_error(Excon::Error::Timeout)
-    allow(Process).to receive(:clock_gettime).and_call_original
-    allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(0, 11)
     expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /unconfirmed/)
     expect(api).to have_received(:create).once
   end
@@ -91,6 +90,36 @@ RSpec.describe Kitchen::Driver::Openstack::ImagePublisher do
       expect { publisher.publish(state.merge(key => SecureRandom.uuid)) }.to raise_error(Kitchen::ActionFailed, /receipt/)
     end
     expect(api).to have_received(:create).once
+  end
+
+  it "pins the first recovery UUID before requesting its details, even across a timeout" do
+    allow(api).to receive(:create) do |request_id|
+      image["kitchen_request"] = request_id
+      raise Excon::Error::Timeout
+    end
+    expect { publisher.publish(state) }.to raise_error(Excon::Error::Timeout)
+    allow(api).to receive(:image).with(id) do
+      expect(receipt.read[:image_id]).to eq(id)
+      nil
+    end
+    expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /unconfirmed/)
+    allow(api).to receive(:candidate).and_return(image.merge("id" => SecureRandom.uuid))
+    expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /Conflicting/)
+    expect(api).to have_received(:create).once
+  end
+
+  it "requires the full active and private snapshot identity in the final listing" do
+    [{ "visibility" => "shared" }, { "status" => "deactivated" }, { "size" => nil },
+     { "kitchen_request" => SecureRandom.uuid }].each do |change|
+      allow(api).to receive(:candidate) { image.merge(change) if image["kitchen_request"] }
+      expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed)
+    end
+    expect(api).to have_received(:create).once
+  end
+
+  it "rejects a malformed detail response even when the listing is valid" do
+    allow(api).to receive(:image).with(id).and_return(false)
+    expect { publisher.publish(state) }.to raise_error(Kitchen::ActionFailed, /identity/)
   end
 
   {

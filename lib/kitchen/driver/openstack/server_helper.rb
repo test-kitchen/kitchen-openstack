@@ -96,7 +96,7 @@ module Kitchen
           nova = compute
           if source
             ImageSource.check_project!(nova, source[:project_id])
-            raise ActionFailed, "Publishing requires a boot image UUID" unless ImageSource::UUID.match?(server_def[:image_ref])
+            raise ActionFailed, "Publishing requires a boot image UUID" unless ImageSource.uuid?(server_def[:image_ref])
             raise ActionFailed, "Reserved image source metadata" if metadata.key?(ImageSource::OWNER_KEY)
 
             source.merge!(token: SecureRandom.uuid, boot_id: server_def[:image_ref])

@@ -113,7 +113,7 @@ Those are covered by the unit tests, and by the manual pass.
 
 ### Publication tests
 
-With the driver bundled against [Core #2219](https://github.com/test-kitchen/test-kitchen/pull/2219)
+With the driver bundled against [Core #2222](https://github.com/test-kitchen/test-kitchen/pull/2222)
 at `79755792`, run `bundle exec rspec test/publication_spec.rb` separately.
 The fake listens on an ephemeral loopback port and supplies synthetic Keystone
 responses. It exercises real Fog service discovery, Nova requests, Glance v2,
@@ -136,13 +136,16 @@ Use an authorised disposable project with confidential data excluded.
 - Confirm that failed verification, a running server, a duplicate name and a
   test volume attachment each prevent a Nova image action. Keep negative
   cases separate from the clean build.
-- On the clean source, check Nova's metadata marker, empty attachment list,
-  power state and task state. Confirm exactly one `createImage` request.
+- On the clean source, check Nova's metadata marker, launch timestamp, empty
+  attachment list, power state and task state. Confirm one `createImage`
+  request. Separately check that rebuilding a source with the same UUID
+  changes the launch timestamp and prevents publication.
 - Compare the returned UUID with the Nova response, receipt and Glance detail.
   Check owner, private visibility, active status, non-zero size, source
   `instance_uuid` and request marker. Confirm no sharing operations occurred.
-- Interrupt polling once. Retry from the same workspace and confirm no
-  additional image or volume snapshot appears. Check the source is retained.
+- Interrupt polling once. Retry publication directly from the same workspace
+  without re-verifying. Confirm that no additional image or volume snapshot
+  appears and that Kitchen retains the source.
 - Boot the UUID with a different keypair. Confirm clean cloud-init, new
   host keys and machine identity, expected software and no builder secrets.
 - Destroy both instances. Check floating IP release and image retention.

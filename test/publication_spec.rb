@@ -79,6 +79,7 @@ class PublicationCloud
       @booted = request.fetch("imageRef")
       @server = {
         "id" => SERVER, "tenant_id" => "project", "status" => "ACTIVE",
+        "OS-SRV-USG:launched_at" => "2026-12-10T01:01:01.000000",
         "image" => { "id" => @booted }, "metadata" => request.fetch("metadata", {}),
         "os-extended-volumes:volumes_attached" => [], "OS-EXT-STS:task_state" => nil,
         "addresses" => { "private" => [{ "addr" => "192.0.2.1", "version" => 4 }] }
@@ -250,5 +251,129 @@ RSpec.describe "Core publication with real Fog on loopback" do
     kitchen.destroy
     expect(cloud.server).to be_nil
     expect(cloud.image["id"]).to eq(PublicationCloud::IMAGE)
+  end
+
+  it "retries a lost response through the CLI without verifying again" do
+    instance = kitchen
+    cli("verify")
+    cloud.stop
+    cloud.lose_response = true
+    expect { cli("publish") }.to raise_error(RuntimeError, /unconfirmed/)
+    expect(cli("publish")).to include("image_id: #{PublicationCloud::IMAGE}")
+    expect(cloud.actions.size).to eq(1)
+    expect(instance.last_error).to be_nil
+  end
+
+  it "blocks publication after failed verification and rejects the old receipt after a new pass" do
+    instance = kitchen
+    cli("verify")
+    cloud.stop
+    cloud.lose_response = true
+    expect { cli("publish") }.to raise_error(RuntimeError, /unconfirmed/)
+    allow(instance.verifier).to receive(:call).and_raise(Kitchen::ActionFailed, "failed verification")
+    expect { instance.verify }.to raise_error(Kitchen::InstanceFailure)
+    expect { cli("publish") }.to raise_error(RuntimeError, /verify/)
+    cli("verify")
+    expect { cli("publish") }.to raise_error(RuntimeError, /receipt/)
+    expect(cloud.actions.size).to eq(1)
+  end
+
+  it "refuses when the final list shows a shared, deactivated image" do
+    kitchen.verify
+    cloud.stop
+    allow(cloud).to receive(:respond).and_wrap_original do |respond, method, path, *args|
+      result = respond.call(method, path, *args)
+      if path.start_with?("/glance/v2/images?") && !path.include?("os_hidden=true") && cloud.image
+        cloud.image.merge!("visibility" => "shared", "status" => "deactivated")
+      end
+      result
+    end
+    expect { kitchen.publish }.to raise_error(Kitchen::ActionFailed)
+    expect(cloud.image["visibility"]).to eq("shared")
+  end
+
+  it "rejects a different launch of the same verified server" do
+    kitchen.verify
+    cloud.stop
+    cloud.server["OS-SRV-USG:launched_at"] = "2026-12-12T01:01:01.000000"
+    expect { kitchen.publish }.to raise_error(Kitchen::ActionFailed, /launch changed/)
+    expect(cloud.actions).to be_empty
+    expect { kitchen.destroy }.to raise_error(Kitchen::InstanceFailure)
+    expect(cloud.requests.grep(/^DELETE/)).to be_empty
+  end
+
+  it "refuses to discard state after an incomplete 200 server lookup on cleanup" do
+    instance = kitchen
+    instance.verify
+    allow(cloud).to receive(:respond).and_wrap_original do |respond, method, path, *args|
+      if method == "GET" && path.end_with?(PublicationCloud::SERVER)
+        [200, {}]
+      else
+        respond.call(method, path, *args)
+      end
+    end
+    expect { instance.destroy }.to raise_error(Kitchen::InstanceFailure)
+    expect(File.exist?(instance.state_path)).to be(true)
+    expect(cloud.server).not_to be_nil
+  end
+
+  it "clears stale state on a confirmed Nova 404 without issuing a delete" do
+    instance = kitchen
+    instance.verify
+    allow(cloud).to receive(:respond).and_wrap_original do |respond, method, path, *args|
+      if method == "GET" && path.end_with?(PublicationCloud::SERVER)
+        [404, { itemNotFound: { code: 404 } }]
+      else
+        respond.call(method, path, *args)
+      end
+    end
+    instance.destroy
+    expect(File.exist?(instance.state_path)).to be(false)
+    expect(cloud.requests.grep(/^DELETE/)).to be_empty
+  end
+
+  it "refuses to delete when Nova server lookup is 203" do
+    instance = kitchen
+    instance.verify
+    allow(cloud).to receive(:respond).and_wrap_original do |respond, method, path, *args|
+      result = respond.call(method, path, *args)
+      result[0] = 203 if method == "GET" && path.end_with?(PublicationCloud::SERVER)
+      result
+    end
+    expect { instance.destroy }.to raise_error(Kitchen::InstanceFailure)
+    expect(cloud.requests.grep(/^DELETE/)).to be_empty
+  end
+
+  it "refuses when lost response candidate is replaced after detail 404" do
+    kitchen.verify
+    cloud.stop
+    cloud.lose_response = true
+    expect { kitchen.publish }.to raise_error(Kitchen::ActionFailed, /unconfirmed/)
+    replacement = SecureRandom.uuid
+    allow(cloud).to receive(:respond).and_wrap_original do |respond, method, path, *args|
+      if path == "/glance/v2/images/#{PublicationCloud::IMAGE}"
+        cloud.image["id"] = replacement
+        [404, { error: "not found" }]
+      elsif path == "/glance/v2/images/#{replacement}"
+        [200, cloud.image]
+      else
+        respond.call(method, path, *args)
+      end
+    end
+    2.times { expect { kitchen.publish }.to raise_error(Kitchen::ActionFailed, /Conflicting/) }
+    receipt = File.join(root, ".kitchen", "openstack", "#{PublicationCloud::SERVER}.yml")
+    expect(YAML.safe_load_file(receipt)["image_id"]).to eq(PublicationCloud::IMAGE)
+    expect(cloud.requests.grep(/#{replacement}/)).to be_empty
+    expect(cloud.actions.size).to eq(1)
+  end
+
+  it "blocks opted-in cleanup when the local record is missing" do
+    instance = kitchen
+    instance.verify
+    state = YAML.safe_load_file(instance.state_path)
+    state.delete("openstack_source")
+    File.write(instance.state_path, YAML.dump(state))
+    expect { instance.destroy }.to raise_error(Kitchen::InstanceFailure)
+    expect(cloud.requests.grep(/^DELETE/)).to be_empty
   end
 end

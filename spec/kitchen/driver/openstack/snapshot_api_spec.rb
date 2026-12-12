@@ -3,7 +3,7 @@
 RSpec.describe Kitchen::Driver::Openstack::SnapshotApi do
   let(:source) do
     { server_id: SecureRandom.uuid, boot_id: SecureRandom.uuid, token: SecureRandom.uuid,
-      name: "linux-release", project_id: "project" }
+      name: "linux-release", project_id: "project", launched_at: "2026-12-10T01:01:01.000000" }
   end
   let(:scope) { { "id" => "project" } }
   let(:compute) { double("Nova", current_tenant: scope) }
@@ -16,6 +16,7 @@ RSpec.describe Kitchen::Driver::Openstack::SnapshotApi do
   let(:server) do
     {
       "id" => source[:server_id], "tenant_id" => "project",
+      "OS-SRV-USG:launched_at" => source[:launched_at],
       "metadata" => { "kitchen_image_source" => source[:token] },
       "status" => "SHUTOFF", "OS-EXT-STS:power_state" => 4, "OS-EXT-STS:task_state" => nil,
       "image" => { "id" => source[:boot_id] }, "os-extended-volumes:volumes_attached" => [],
