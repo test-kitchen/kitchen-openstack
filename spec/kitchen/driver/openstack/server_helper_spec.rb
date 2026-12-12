@@ -32,6 +32,13 @@ RSpec.describe Kitchen::Driver::Openstack::ServerHelper do
       expect(driver.send(:create_server)).to be(created_server)
     end
 
+    it "rejects numeric publication boot IDs before server creation" do
+      config[:image_id] = 123
+      allow(compute).to receive(:current_tenant).and_return({ "id" => "project" })
+      expect { driver.send(:create_server, { project_id: "project" }) }.to raise_error(Kitchen::ActionFailed, /UUID/)
+      expect(servers).not_to have_received(:create)
+    end
+
     it "submits the mandatory attributes" do
       driver.send(:create_server)
 

@@ -32,6 +32,7 @@ require_relative "openstack/helpers"
 require_relative "openstack/networking"
 require_relative "openstack/server_helper"
 require_relative "openstack/volume"
+require_relative "openstack/publication"
 
 module Kitchen
   module Driver
@@ -111,6 +112,7 @@ module Kitchen
       default_config :write_timeout, 60
       default_config :metadata, nil
       default_config :default_metadata, true
+      default_config :publish_image, nil
 
       # Merges clouds.yaml and `OS_*` values into the config hash.
       #
@@ -122,6 +124,12 @@ module Kitchen
       def finalize_config!(instance)
         super
         apply_clouds_config
+        if config[:publish_image]
+          ImageSource.new(config, instance).destination
+          if config[:publish_image][:prepared] == true && Kitchen::StateFile.method_defined?(:with_publication_lock)
+            extend Publication
+          end
+        end
         self
       end
 
@@ -144,8 +152,13 @@ module Kitchen
 
         config_server_name
         disable_ssl_validation if config[:disable_ssl_validation]
-        server = create_server
+        source = ImageSource.new(config, instance).destination if config[:publish_image]
+        server = create_server(source)
         state[:server_id] = server.id
+        if source
+          state[:openstack_source] = source.merge(server_id: server.id, launch_pending: true)
+          raise ActionFailed, "Nova did not return a server UUID" unless ImageSource.uuid?(server.id)
+        end
 
         # this is due to the glance_caching issues. Annoying yes, but necessary.
         debug "Waiting for a max time of:#{config[:glance_cache_wait_timeout]} seconds for OpenStack server to be in ACTIVE state"
@@ -162,6 +175,8 @@ module Kitchen
 
         finish_create(server, state)
       rescue Fog::Errors::Error, Excon::Errors::Error => e
+        raise ActionFailed, "OpenStack image source creation failed (#{e.class})", cause: nil if config[:publish_image]
+
         raise ActionFailed, e.message
       end
 
@@ -174,10 +189,15 @@ module Kitchen
       #   `:hostname`
       # @return [void]
       def destroy(state)
-        return if state[:server_id].nil?
+        return if state[:server_id].nil? && !state.key?(:openstack_source)
 
         disable_ssl_validation if config[:disable_ssl_validation]
-        server = compute.servers.get(state[:server_id])
+        if config[:publish_image] || state.key?(:openstack_source)
+          source = ImageSource.new(config, instance).owned(state)
+          server = SourceServer.new(compute, source).for_cleanup
+        else
+          server = compute.servers.get(state[:server_id])
+        end
 
         unless server.nil?
           if config[:floating_ip_pool] && config[:allocate_floating_ip]
@@ -191,8 +211,11 @@ module Kitchen
         end
         info "OpenStack instance <#{state[:server_id]}> destroyed."
         state.delete(:server_id)
+        state.delete(:openstack_source)
         state.delete(:hostname)
       rescue Fog::Errors::Error, Excon::Errors::Error => e
+        raise ActionFailed, "OpenStack image source cleanup failed (#{e.class})", cause: nil if source
+
         raise ActionFailed, e.message
       end
 
@@ -249,6 +272,11 @@ module Kitchen
       # @return [void]
       # @raise [StandardError] whatever the failing step raised, after cleanup
       def finish_create(server, state)
+        if (source = state[:openstack_source])
+          source[:launched_at] = SourceServer.new(compute, source).launch_time
+          source.delete(:launch_pending)
+        end
+
         if config[:floating_ip]
           attach_ip(server, config[:floating_ip])
         elsif config[:floating_ip_pool]

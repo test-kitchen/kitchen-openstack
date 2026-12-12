@@ -111,6 +111,47 @@ Cinder volumes (mock volumes never reach `available`), and reading an address
 back off a named network (mock servers are not attached to the mock networks).
 Those are covered by the unit tests, and by the manual pass.
 
+### Publication tests
+
+With the driver bundled against [Core #2222](https://github.com/test-kitchen/test-kitchen/pull/2222)
+at `79755792`, run `bundle exec rspec test/publication_spec.rb` separately.
+The fake listens on an ephemeral loopback port and supplies synthetic Keystone
+responses. It exercises real Fog service discovery, Nova requests, Glance v2,
+Core CLI routing, verification, retries and cleanup. It uses dummy guest
+plugins. The tests cannot demonstrate that a real disk boots or is sanitised.
+
+Fog OpenStack 1.1.5 limits Nova to microversion 2.15. Its `create_image`
+helper assumes a Location header and then queries Nova for the image. The
+driver calls `server_action` and reads Glance directly. Unit tests cover both
+the legacy Location and [Nova 2.45's response body](https://docs.openstack.org/nova/latest/reference/api-microversion-history.html).
+Fog lacks a Glance schema request, so the driver adds one to the local Image
+v2 connection to check [visibility semantics](https://docs.openstack.org/api-ref/image/v2/).
+
+### Live publication acceptance checklist
+
+Use an authorised disposable project with confidential data excluded.
+
+- Follow the [private image workflow](README.md#publishing-a-private-linux-image).
+  Record the cloud versions, project, region, source UUID and boot image UUID.
+- Confirm that failed verification, a running server, a duplicate name and a
+  test volume attachment each prevent a Nova image action. Keep negative
+  cases separate from the clean build.
+- On the clean source, check Nova's metadata marker, launch timestamp, empty
+  attachment list, power state and task state. Confirm one `createImage`
+  request. Separately check that rebuilding a source with the same UUID
+  changes the launch timestamp and prevents publication.
+- Compare the returned UUID with the Nova response, receipt and Glance detail.
+  Check owner, private visibility, active status, non-zero size, source
+  `instance_uuid` and request marker. Confirm no sharing operations occurred.
+- Interrupt polling once. Retry publication directly from the same workspace
+  without re-verifying. Confirm that no additional image or volume snapshot
+  appears and that Kitchen retains the source.
+- Boot the UUID with a different keypair. Confirm clean cloud-init, new
+  host keys and machine identity, expected software and no builder secrets.
+- Destroy both instances. Check floating IP release and image retention.
+  Separately exercise automatic build cleanup and a failed cleanup retry.
+  Remove test images by verified UUID and check quotas for leftovers.
+
 ## Manual testing
 
 The tests above never contact a cloud, so changes that touch instance creation,
