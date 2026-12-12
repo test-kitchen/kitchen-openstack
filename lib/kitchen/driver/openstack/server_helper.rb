@@ -52,10 +52,11 @@ module Kitchen
         # require a public IP address, which is not guaranteed to exist on
         # every OpenStack deployment.
         #
+        # @param source [Hash, nil] opt-in publication destination, gains launch identity
         # @return [Fog::OpenStack::Compute::Server] the newly created server
         # @raise [Kitchen::ActionFailed] on mutually exclusive or unresolvable
         #   configuration
-        def create_server
+        def create_server(source = nil)
           server_def = init_configuration
           raise(ActionFailed, "Cannot specify both network_ref and network_id") if config[:network_id] && config[:network_ref]
 
@@ -92,7 +93,16 @@ module Kitchen
             server_def[:block_device_mapping] = get_bdm(config)
           end
 
-          compute.servers.create(server_def)
+          nova = compute
+          if source
+            ImageSource.check_project!(nova, source[:project_id])
+            raise ActionFailed, "Publishing requires a boot image UUID" unless ImageSource::UUID.match?(server_def[:image_ref])
+            raise ActionFailed, "Reserved image source metadata" if metadata.key?(ImageSource::OWNER_KEY)
+
+            source.merge!(token: SecureRandom.uuid, boot_id: server_def[:image_ref])
+            server_def[:metadata] = metadata.merge(ImageSource::OWNER_KEY => source[:token])
+          end
+          nova.servers.create(server_def)
         end
 
         # Builds the mandatory part of the server definition.

@@ -25,6 +25,7 @@ Maintained by the [OSU Open Source Lab](https://osuosl.org/).
 - [Quick start](#quick-start)
 - [Authentication](#authentication)
 - [Configuration reference](#configuration-reference)
+- [Publishing a private Linux image](#publishing-a-private-linux-image)
 - [Common setups](#common-setups)
 - [Troubleshooting](#troubleshooting)
 - [Using with Chef](#using-with-chef)
@@ -354,6 +355,16 @@ Address selection, in order: `floating_ip` if set, then
 | --- | --- | --- |
 | `block_device_mapping` | `nil` | Boot from, or attach, a Cinder volume. See [below](#booting-from-a-volume). |
 
+### Image publication
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `publish_image` | `nil` | Opt in before creating the source. See [Publishing a private Linux image](#publishing-a-private-linux-image). |
+| `publish_image.name` | required | Exact, unused destination name. Use a unique name for each build. |
+| `publish_image.project_id` | required | Exact Keystone ID of the project owning the source and destination. |
+| `publish_image.prepared` | disabled | Only Boolean `true` enables publication. You attest to guest preparation. |
+| `publish_image.timeout` | `600` | Positive integer seconds to poll Glance. API requests have separate connection and read timeouts. |
+
 ### Instance customization
 
 | Option | Default | Description |
@@ -422,6 +433,74 @@ Commonly mistaken for driver options:
 - **`pre_create_command`** is declared by Test Kitchen's base driver, but this
   driver overrides `create` without invoking it, so setting it does nothing
   here.
+
+## Publishing a private Linux image
+
+This experimental feature requires Test Kitchen's locked publish hook
+([Core #2219](https://github.com/test-kitchen/test-kitchen/pull/2219)).
+It uses Nova and Glance directly. Existing instances created without
+`publish_image` lack the launch record and cannot be adopted.
+
+Start with one new Kitchen instance, a trusted Linux boot image with
+`os_type=linux` in Glance, an explicit region and project-scoped access to
+both services. Use the service catalogue and TLS verification. Glance must
+distinguish private from shared visibility (Image API v2.5 or newer).
+Volume-backed guests, attached volumes, Windows, sharing, cross-project
+publishing and custom management URLs are unsupported.
+
+Add these settings to the source driver before `kitchen create`. Keep your
+existing image, flavour and access settings. Replace the example values.
+
+```yaml
+driver:
+  name: openstack
+  openstack_region: RegionOne
+  publish_image:
+    name: ubuntu-2404-web-20261212-01
+    project_id: "3d4101b0d0254a268b556eb930c3355b"
+    prepared: false
+```
+
+1. Run `kitchen verify web-ubuntu-2404` using your instance name and real
+   verifier. Confirm the source UUID in Kitchen state. The driver reserves
+   the Nova metadata key `kitchen_image_source` to check ownership.
+2. Prepare the guest for cloning. Remove build credentials, SSH authorised
+   keys, sensitive logs, provisioner and cloud-init state. Arrange for fresh
+   host keys and machine identity on first boot. Flush writes and shut the
+   guest down cleanly. Wait for Nova to report an idle, powered-off
+   `SHUTOFF` server. The driver checks the power state. It cannot inspect
+   your sanitisation work or prevent concurrent cloud-side changes.
+3. Set `prepared: true` for this instance. Run
+   `kitchen publish web-ubuntu-2404`. Keep the returned Glance UUID.
+   Kitchen prints `image_id: <uuid>` once the private snapshot is active.
+   `kitchen snapshot export` uses a separate hook and cannot publish.
+4. Boot a separate instance with that exact `image_id`, omitting `image_ref`
+   and `publish_image`. Test first boot before using the image elsewhere.
+   Run `kitchen destroy` for each instance when finished. The image survives.
+
+For automated builds, only enable `prepared: true` in a dedicated suite whose
+successful verify hooks sanitise and stop the source and wait for shutdown.
+`kitchen build` destroys any previous instance first. It removes the new
+source after successful publication. A failed publish leaves it for recovery.
+
+### Recovering an interrupted publication
+
+Keep the same working directory, Kitchen state and
+`.kitchen/openstack/<server-uuid>.yml` receipt. The receipt survives destroy.
+It records the request before Nova receives it and the image UUID as soon as
+known. A UUID in that file alone does not establish readiness.
+
+Retry `kitchen publish` with the same verification and destination. The driver
+checks the recorded UUID or reconciles a lost response using the unique name,
+project, source UUID and `kitchen_request` marker. It never automatically
+resubmits a recorded request. Independent workspaces have separate locks and
+receipts. Avoid concurrent writers to the source or destination.
+
+If no image appears, a duplicate exists, or Glance reports an unsafe image,
+inspect the project and receipt before starting another build. Retire unwanted
+images manually by verified UUID. The driver never deletes images, changes
+visibility or grants access. If a build published successfully but cleanup
+failed, retry `kitchen destroy` for the source.
 
 ## Common setups
 
